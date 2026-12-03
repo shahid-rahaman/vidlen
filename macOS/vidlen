@@ -1,0 +1,151 @@
+#!/opt/local/bin/bash
+
+BASE_DIR="${1:-.}"
+
+# Define supported video extensions here (pipe-separated, case-insensitive)
+VIDEO_EXT="ts|mp4|mkv|avi|mov|flv|webm|m4v"
+FIND_VIDEO=(-regextype posix-extended -iregex ".*\.(${VIDEO_EXT})")
+
+if ! command -v ffprobe >/dev/null 2>&1; then
+    echo "Error: ffprobe is not installed."
+    echo "Run: sudo apt install ffmpeg"
+    exit 1
+fi
+
+format_time() {
+    local seconds=${1%.*}
+    printf "%02d:%02d:%02d" \
+        $((seconds / 3600)) \
+        $(((seconds % 3600) / 60)) \
+        $((seconds % 60))
+}
+
+echo
+echo "=============================================="
+echo "          VIDEO LENGTH CALCULATOR"
+echo "=============================================="
+echo "Folder: $(realpath "$BASE_DIR")"
+echo
+
+# ------------------------------------------------
+# Calculate EVERY video exactly once
+# ------------------------------------------------
+
+declare -A FILE_DURATION
+
+GRAND_TOTAL=0
+VIDEO_COUNT=0
+
+while IFS= read -r -d '' file; do
+
+    duration=$(ffprobe -v error \
+        -show_entries format=duration \
+        -of default=noprint_wrappers=1:nokey=1 \
+        "$file" 2>/dev/null)
+
+    if ! [[ "$duration" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        continue
+    fi
+
+    duration_int=${duration%.*}
+
+    GRAND_TOTAL=$((GRAND_TOTAL + duration_int))
+    VIDEO_COUNT=$((VIDEO_COUNT + 1))
+
+    FILE_DURATION["$file"]="$duration_int"
+
+done < <(gfind "$BASE_DIR" -type f "${FIND_VIDEO[@]}" -print0)
+
+# ------------------------------------------------
+# No videos found
+# ------------------------------------------------
+
+if [ "$VIDEO_COUNT" -eq 0 ]; then
+    echo "No matching video files found."
+    exit 0
+fi
+
+# ------------------------------------------------
+# Determine dynamic column width for alignment
+# ------------------------------------------------
+
+MAX_LEN=20
+
+while IFS= read -r -d '' file; do
+    name=$(basename "$file")
+    len=${#name}
+    (( len > MAX_LEN )) && MAX_LEN=$len
+done < <(gfind "$BASE_DIR" -maxdepth 1 -type f "${FIND_VIDEO[@]}" -print0)
+
+while IFS= read -r -d '' folder; do
+    name=$(basename "$folder")
+    len=${#name}
+    (( len > MAX_LEN )) && MAX_LEN=$len
+done < <(gfind "$BASE_DIR" -mindepth 1 -maxdepth 1 -type d -print0)
+
+COL_WIDTH=$((MAX_LEN + 2))
+DIVIDER_LINE=$(printf '%*s' "$((COL_WIDTH + 15))" '' | tr ' ' '-')
+
+# ------------------------------------------------
+# Output breakdown (Natural Sort)
+# ------------------------------------------------
+
+SUBFOLDERS=$(gfind "$BASE_DIR" -mindepth 1 -maxdepth 1 -type d | wc -l)
+
+if [ "$SUBFOLDERS" -gt 0 ]; then
+
+    echo "Breakdown:"
+    echo
+
+    # Sort root files naturally
+    while IFS= read -r -d '' file; do
+        duration=${FILE_DURATION["$file"]}
+        if [ -n "$duration" ]; then
+            printf "%-${COL_WIDTH}s --- %s\n" \
+                "$(basename "$file")" \
+                "$(format_time "$duration")"
+        fi
+    done < <(gfind "$BASE_DIR" -maxdepth 1 -type f "${FIND_VIDEO[@]}" -print0 | sort -z -V)
+
+    # Sort subfolders naturally
+    while IFS= read -r -d '' folder; do
+
+        folder_total=0
+
+        while IFS= read -r -d '' file; do
+            folder_total=$((folder_total + ${FILE_DURATION["$file"]:-0}))
+        done < <(gfind "$folder" -type f "${FIND_VIDEO[@]}" -print0)
+
+        if [ "$folder_total" -gt 0 ]; then
+            printf "%-${COL_WIDTH}s --- %s\n" \
+                "$(basename "$folder")" \
+                "$(format_time "$folder_total")"
+        fi
+
+    done < <(gfind "$BASE_DIR" -mindepth 1 -maxdepth 1 -type d -print0 | sort -z -V)
+
+else
+
+    echo "Video-wise duration:"
+    echo
+
+    while IFS= read -r -d '' file; do
+        duration=${FILE_DURATION["$file"]}
+        printf "%-${COL_WIDTH}s --- %s\n" \
+            "$(basename "$file")" \
+            "$(format_time "$duration")"
+    done < <(gfind "$BASE_DIR" -type f "${FIND_VIDEO[@]}" -print0 | sort -z -V)
+
+fi
+
+echo
+echo "$DIVIDER_LINE"
+printf "%-${COL_WIDTH}s --- %s\n" \
+    "TOTAL DURATION" \
+    "$(format_time "$GRAND_TOTAL")"
+echo "$DIVIDER_LINE"
+printf "%-${COL_WIDTH}s --- %d\n" \
+    "VIDEO FILES" \
+    "$VIDEO_COUNT"
+echo "$DIVIDER_LINE"
+echo
